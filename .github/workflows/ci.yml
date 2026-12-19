@@ -1,0 +1,152 @@
+name: ci
+
+# Mirrors the structure of competition-factory-server / courthive-i18n CI:
+# install with pnpm, run lint + check-types + tests, then build.
+
+on:
+  # ─────────────────────────────────────────────────────────────────
+  # DISABLED 2026-09-27 — this workflow no longer runs automatically.
+  #
+  # This repo is PRIVATE, and private repos draw on the organisation's
+  # PAID GitHub Actions quota. That quota ran out on 2026-09-27: every
+  # private-repo job began failing in ~2 seconds with no runner ever
+  # assigned, while public repos stayed green. Paying for it is not
+  # where the money should go, and waiting on (and being blocked by)
+  # GitHub was already costing time.
+  #
+  # The gate moved into `.husky/pre-push`, which runs THESE SAME steps
+  # locally when you push to the default branch. Work on `dev`, and
+  # checkpoint into the default branch LOCALLY with a merge commit
+  # (`git merge --no-ff dev`), then push — the hook runs the full
+  # suite then. A merge performed with GitHub's Merge button runs
+  # nothing, because the hook is client-side.
+  #
+  # Left here, reachable by hand, rather than deleted: the steps below
+  # are the canonical definition of this repo's gate, and `.husky/pre-push`
+  # is generated from them. If you re-enable automatic runs, decide who
+  # pays first.
+  # ─────────────────────────────────────────────────────────────────
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: lint + types + test + build
+    runs-on: ubuntu-latest
+
+    # A DATABASE IN CI, per architectural standard A11. Until now this repo had
+    # none: seven migrations, four repositories issuing `.query(`, 132 unit
+    # tests, and not one that ever opened a connection. A mocked repository spec
+    # compares a query against the string its own author just wrote.
+    #
+    # `PersonRepository.merge` is why this one mattered. It is the PRODUCER for
+    # the `personMerged` wire that competition-factory-server and (since
+    # 2026-09-07) courthive-rankings both consume, and no consumer can be more
+    # correct than what it writes.
+    #
+    # Pinned to 18 because that is what production runs — `show server_version`
+    # answered 18.6 there, measured 2026-09-07. A measurement with a date, not a copy of a sibling repo. When
+    # Renovate proposes a bump, re-measure on the host: take it if production has
+    # moved, block it with a packageRules entry if it has not.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # A pnpm that does not match this repo's `packageManager` pin writes an `@pnpm/exe` block
+      # into the lockfile; a pnpm that DOES match strips it out again. Committed, it makes every
+      # correctly-provisioned checkout permanently dirty and drowns real work in `git status`. It was
+      # cleaned out of six repos on 2026-09-08 and reappeared in two working trees the same
+      # afternoon, so the committed state needs a guard rather than vigilance.
+      #
+      # The pattern excludes `@pnpm/exe.<platform>` — those are legitimate optional deps of `pnpm`
+      # itself and every clean lockfile holds 24 of them, so the obvious grep fails every repo.
+      - name: Lockfiles must not carry an @pnpm/exe block
+        run: |
+          locks=$(git ls-files '*pnpm-lock.yaml')
+          if [ -z "$locks" ]; then
+            echo "::error::no tracked pnpm-lock.yaml found — this check would pass vacuously"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r f; do
+            if grep -qE "@pnpm/exe[^.]" "$f"; then
+              echo "::error file=$f::$f carries an @pnpm/exe block, written only by a pnpm that does not match this repo's packageManager pin. Reinstall with the pinned pnpm and commit the lockfile."
+              bad=1
+            fi
+          done <<LOCKS
+          $locks
+          LOCKS
+          exit $bad
+      # `version` intentionally omitted — pnpm/action-setup@v6 errors with
+      # ERR_PNPM_BAD_PM_VERSION when both `version:` is set AND
+      # `packageManager` is present in package.json. We keep package.json as
+      # the single source of truth (matches pnpm v11's own expectation).
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm check-types
+      - run: pnpm test
+
+      # Each spec creates and drops its own scratch database and migrates it
+      # with scripts/migrate.cjs — the production runner, not a
+      # reimplementation — so the migration chain is exercised end to end here
+      # too. Separate step, so a failure reads as "the database disagrees"
+      # rather than being lost in the unit suite's line.
+      - name: integration tests (real Postgres)
+        run: pnpm test:integration
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+      # The SAME suite again, east of UTC.
+      #
+      # node-postgres builds a `date` column into a JS Date at the process's
+      # LOCAL midnight, so reading UTC components off it moves the day for any
+      # process east of UTC — and ONLY east of UTC. This runner is UTC and the
+      # developer machines are UTC-4, both of which round-trip to the correct
+      # day, so this repo's entire test estate was structurally incapable of
+      # expressing the defect. `persons.birth_date` is a DATE OF BIRTH, and
+      # `rowToPerson` carried exactly that one-liner; courthive-ams found the
+      # same bug on the same kind of column (ams #153) and courthive-rankings
+      # removed it in #97.
+      #
+      # STATED HONESTLY, because it was measured rather than assumed: this leg
+      # does NOT currently fail on its own. Before the fix it did — the UTC leg
+      # was green and this one reported 2005-03-13 where 2005-03-14 was written.
+      # After it, the `date` type parser hands back a string, `new Date()` on an
+      # ISO date-only string is UTC midnight, and removing the parser fails BOTH
+      # legs. The assertion that actually carries the weight is
+      # "hands a date column back as a STRING" in calendarDate.integration.spec.ts.
+      #
+      # The leg is kept anyway: the defect class is timezone-dependent, this repo
+      # has no other way to notice one, `scripts/*.cjs` build their own pg
+      # clients and never import the parser, and a second suite run costs
+      # seconds. It is insurance, not the proof — and saying so is the point,
+      # since a CI leg believed to be load-bearing when it is not is worse than
+      # no leg at all.
+      - name: integration tests (east of UTC — calendar-day regression)
+        run: pnpm test:integration
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          TZ: Pacific/Auckland
+
+      - run: pnpm build
