@@ -2,7 +2,7 @@
   "name": "courthive-persons",
   "packageManager": "pnpm@12.27.0",
   "private": true,
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "Canonical identity service (PersonService) for the CourtHive ecosystem. NestJS + Postgres.",
   "author": "Charles Allen <charles@CourtHive.com> (CourtHive.com)",
   "license": "MIT",
