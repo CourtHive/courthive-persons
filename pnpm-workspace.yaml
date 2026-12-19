@@ -28,4 +28,4 @@ minimumReleaseAgeExclude:
 verifyDepsBeforeRun: false
 
 overrides:
-  typescript: 6.0.3 # block native TS7 (no classic JS API — crashes tsc/nest/sonarjs); pairs with renovate TS-major block
+  typescript: 7.0.2 # block native TS7 (no classic JS API — crashes tsc/nest/sonarjs); pairs with renovate TS-major block
