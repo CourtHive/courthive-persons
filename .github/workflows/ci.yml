@@ -43,7 +43,7 @@ jobs:
     # moved, block it with a packageRules entry if it has not.
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:19-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
